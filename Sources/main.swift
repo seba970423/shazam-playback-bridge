@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Dispatch
 import Foundation
+import ServiceManagement
 
 @MainActor
 final class MenuBarApp: NSObject, NSApplicationDelegate {
@@ -15,6 +16,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
     private let bridge = AudioBridge()
     private let audioQueue = DispatchQueue(label: "com.seba970423.shazam-playback-bridge.audio")
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let loginItem = SMAppService.mainApp
     private var state = State.ready
     private var quitting = false
 
@@ -119,6 +121,18 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         if case .switching = state { toggleItem.isEnabled = false }
         menu.addItem(withTitle: "Open Shazam", action: #selector(openShazam), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        let launchAtLogin = menu.addItem(withTitle: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        launchAtLogin.target = self
+        switch loginItem.status {
+        case .enabled:
+            launchAtLogin.state = .on
+        case .requiresApproval:
+            launchAtLogin.state = .mixed
+            menu.addItem(withTitle: "Open Login Items Settings…", action: #selector(openLoginItemsSettings), keyEquivalent: "").target = self
+        default:
+            launchAtLogin.state = .off
+        }
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Bridge", action: #selector(quit), keyEquivalent: "q").target = self
         _ = menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.bounds.minY), in: button)
     }
@@ -129,6 +143,28 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
             showMessage("Open Shazam from Applications or install it from the Mac App Store.")
             return
         }
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        do {
+            switch loginItem.status {
+            case .enabled, .requiresApproval:
+                try loginItem.unregister()
+            case .notRegistered, .notFound:
+                try loginItem.register()
+                if loginItem.status == .requiresApproval {
+                    openLoginItemsSettings()
+                }
+            @unknown default:
+                openLoginItemsSettings()
+            }
+        } catch {
+            showMessage("Could not change Launch at Login.\n\n\(error.localizedDescription)")
+        }
+    }
+
+    @objc private func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 
     @objc private func quit() {

@@ -19,6 +19,10 @@ While the bridge is active, BlackHole is the Mac's default input and a temporary
 
 The bridge saves the previous device choices before switching. It restores them on a regular quit and tries to recover an interrupted route the next time it opens. Stop the original Swift script before launching this app if you still have it running.
 
+### Launch at login
+
+Move Shazam Playback Bridge to Applications, open it, then right-click the waveform and select **Launch at Login**. Select the same item again to turn it off. If macOS asks for approval, enable the bridge in **System Settings → General → Login Items & Extensions**. The app opens in the menu bar at login. Click the waveform whenever you want to route audio.
+
 ## Build from source
 
 From the project directory on macOS, with the Xcode Command Line Tools installed:
