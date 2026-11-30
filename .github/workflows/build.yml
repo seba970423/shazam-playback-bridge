@@ -23,7 +23,7 @@ jobs:
         run: |
           app='dist/Shazam Playback Bridge.app'
           bridge="$app/Contents/MacOS/ShazamPlaybackBridge"
-          xcrun lipo -verify_arch x86_64 arm64 "$bridge"
+          xcrun lipo "$bridge" -verify_arch x86_64 arm64
           expected="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
           test "$("$bridge" --version)" = "$expected"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
