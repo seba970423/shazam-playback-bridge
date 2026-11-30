@@ -19,6 +19,14 @@ jobs:
           persist-credentials: false
       - name: Build universal app
         run: ./scripts/build.sh --universal
+      - name: Verify the audio forwarding callback
+        run: |
+          test_dir="$(mktemp -d)"
+          trap 'rm -rf "$test_dir"' EXIT
+          xcrun swiftc -target "$(uname -m)-apple-macos15.0" -swift-version 5 -parse-as-library \
+            Sources/AudioBridge.swift Sources/PlaybackTap.swift Tests/PlaybackFramesTests.swift \
+            -o "$test_dir/PlaybackFramesTests"
+          "$test_dir/PlaybackFramesTests"
       - name: Verify the bundle
         run: |
           app='dist/Shazam Playback Bridge.app'

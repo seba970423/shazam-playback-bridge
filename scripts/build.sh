@@ -43,7 +43,7 @@ for architecture in "${architectures[@]}"; do
     printf 'Building %s\n' "$architecture"
     /usr/bin/xcrun swiftc -sdk "$sdk" -target "$architecture-apple-macos15.0" \
         -module-name ShazamPlaybackBridge -swift-version 5 -O \
-        "$project_dir/Sources/AudioBridge.swift" "$project_dir/Sources/main.swift" \
+        "$project_dir"/Sources/*.swift \
         -o "$binary"
     binaries+=("$binary")
 done

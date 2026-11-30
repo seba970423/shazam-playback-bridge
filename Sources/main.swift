@@ -47,7 +47,16 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         guard !quitting else { return }
         switch state {
         case .ready:
-            changeRoute { bridge in .active(try bridge.enable()) }
+            let queue = audioQueue
+            changeRoute { [weak self] bridge in
+                let output = try bridge.enable(on: queue) { [weak self] result in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, case .active = self.state else { return }
+                        self.finishRoute(result.map { .ready })
+                    }
+                }
+                return .active(output)
+            }
         case .active, .restoreNeeded:
             changeRoute { bridge in
                 try bridge.disable()
@@ -64,16 +73,18 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         let bridge = self.bridge
         audioQueue.async {
             let result = Result { try change(bridge) }
-            DispatchQueue.main.async {
-                guard !self.quitting else { return }
-                switch result {
-                case .success(let state):
-                    self.state = state
-                    self.refreshButton()
-                case .failure(let error):
-                    self.routeFailed(error)
-                }
-            }
+            DispatchQueue.main.async { self.finishRoute(result) }
+        }
+    }
+
+    private func finishRoute(_ result: Result<State, Error>) {
+        guard !quitting else { return }
+        switch result {
+        case .success(let state):
+            self.state = state
+            refreshButton()
+        case .failure(let error):
+            routeFailed(error)
         }
     }
 
