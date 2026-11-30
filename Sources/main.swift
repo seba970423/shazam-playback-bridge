@@ -5,7 +5,7 @@ import Foundation
 
 @MainActor
 final class MenuBarApp: NSObject, NSApplicationDelegate {
-    private enum State {
+    private enum State: Sendable {
         case ready
         case switching
         case active(String)
@@ -56,7 +56,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func changeRoute(_ change: @escaping (AudioBridge) throws -> State) {
+    private func changeRoute(_ change: @escaping @Sendable (AudioBridge) throws -> State) {
         state = .switching
         refreshButton()
         let bridge = self.bridge
@@ -187,9 +187,12 @@ if CommandLine.arguments.dropFirst().first == "--version" {
         exit(EXIT_FAILURE)
     }
 } else {
-    let app = NSApplication.shared
-    let delegate = MenuBarApp()
-    _ = app.setActivationPolicy(.accessory)
-    app.delegate = delegate
-    withExtendedLifetime(delegate) { app.run() }
+    // The executable starts on the main thread, which owns AppKit's event loop.
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        let delegate = MenuBarApp()
+        _ = app.setActivationPolicy(.accessory)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
 }

@@ -215,9 +215,9 @@ func configure(_ saved: SavedRoute, output: Device, loopback: Device, aggregateI
     try selectDefault(loopback, selector: inputSelector)
 }
 
-// The app serializes routing operations. The lock also coordinates with the
-// original command-line bridge, which uses the same recovery file.
-final class AudioBridge {
+// The app accesses mutable routing state only on its serial audio queue.
+// The file lock coordinates with the original command-line bridge.
+final class AudioBridge: @unchecked Sendable {
     private var routeLock: Int32?
 
     var hasSavedRoute: Bool {
