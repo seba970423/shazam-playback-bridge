@@ -23,7 +23,11 @@ jobs:
         run: |
           test_dir="$(mktemp -d)"
           trap 'rm -rf "$test_dir"' EXIT
-          xcrun swiftc -target "$(uname -m)-apple-macos14.0" -swift-version 5 -parse-as-library \
+          target="$(uname -m)-apple-macos14.0"
+          xcrun -sdk macosx clang -target "$target" -fobjc-arc \
+            -c Sources/CoreAudioTap.m -o "$test_dir/CoreAudioTap.o"
+          xcrun swiftc -target "$target" -swift-version 5 -parse-as-library \
+            -import-objc-header Sources/CoreAudioTap.h "$test_dir/CoreAudioTap.o" \
             Sources/AudioBridge.swift Sources/PlaybackTap.swift Tests/PlaybackFramesTests.swift \
             -o "$test_dir/PlaybackFramesTests"
           "$test_dir/PlaybackFramesTests"
@@ -37,12 +41,27 @@ jobs:
           for arch in x86_64 arm64; do
             xcrun vtool -arch "$arch" -show-build "$bridge" |
               awk -v minimum="$minimum" '$1 == "minos" && $2 == minimum { found = 1 } END { exit !found }'
+            xcrun nm -arch "$arch" -m -u "$bridge" | awk '
+              /CATapDescription/ { print; failure = 1 }
+              /_AudioHardware(Create|Destroy)ProcessTap/ {
+                if ($0 !~ /weak external/) { print; failure = 1 }
+                taps++
+              }
+              END { exit (failure || taps != 2) }
+            '
           done
           expected="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
           test "$("$bridge" --version)" = "$expected"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$GITHUB_REF_NAME" = "v$expected"
           fi
+      - name: Smoke test menu bar startup
+        run: |
+          'dist/Shazam Playback Bridge.app/Contents/MacOS/ShazamPlaybackBridge' &
+          bridge_pid=$!
+          trap 'kill "$bridge_pid" 2>/dev/null || true' EXIT
+          sleep 3
+          kill -0 "$bridge_pid"
       - name: Package the app
         run: ditto -c -k --sequesterRsrc --keepParent 'dist/Shazam Playback Bridge.app' dist/Shazam-Playback-Bridge.zip
       - uses: actions/upload-artifact@v7

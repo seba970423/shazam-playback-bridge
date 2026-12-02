@@ -20,13 +20,9 @@ final class PlaybackTap {
             throw BridgeError(message: "Core Audio could not identify the bridge’s audio process.")
         }
 
-        let description = CATapDescription(excludingProcesses: [processID], deviceUID: output.uid, stream: 0)
-        description.name = "Shazam Playback Bridge"
-        description.isPrivate = true
-        description.muteBehavior = .unmuted
-
         var created = AudioObjectID(kAudioObjectUnknown)
-        try check(AudioHardwareCreateProcessTap(description, &created), "Create the system audio tap")
+        try check(CreateBridgePlaybackTap(processID, output.uid as CFString, &created),
+                  "Create the system audio tap")
         tapID = created
     }
 
