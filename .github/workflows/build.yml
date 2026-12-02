@@ -23,7 +23,7 @@ jobs:
         run: |
           test_dir="$(mktemp -d)"
           trap 'rm -rf "$test_dir"' EXIT
-          xcrun swiftc -target "$(uname -m)-apple-macos15.0" -swift-version 5 -parse-as-library \
+          xcrun swiftc -target "$(uname -m)-apple-macos14.0" -swift-version 5 -parse-as-library \
             Sources/AudioBridge.swift Sources/PlaybackTap.swift Tests/PlaybackFramesTests.swift \
             -o "$test_dir/PlaybackFramesTests"
           "$test_dir/PlaybackFramesTests"
@@ -32,6 +32,12 @@ jobs:
           app='dist/Shazam Playback Bridge.app'
           bridge="$app/Contents/MacOS/ShazamPlaybackBridge"
           xcrun lipo "$bridge" -verify_arch x86_64 arm64
+          minimum="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+          test "$minimum" = '14.0'
+          for arch in x86_64 arm64; do
+            xcrun vtool -arch "$arch" -show-build "$bridge" |
+              awk -v minimum="$minimum" '$1 == "minos" && $2 == minimum { found = 1 } END { exit !found }'
+          done
           expected="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
           test "$("$bridge" --version)" = "$expected"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then

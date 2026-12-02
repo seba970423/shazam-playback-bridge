@@ -130,10 +130,11 @@ private struct SavedRoute: Codable {
     let usesPrivateTap: Bool?
 }
 
-private func restoreRoute(_ saved: SavedRoute) throws {
+private func restoreRoute(_ saved: SavedRoute, createdAggregateID: AudioObjectID? = nil) throws {
     let available = try devices()
-    // Older versions could leave their public Multi-Output Device selected.
-    let aggregateID = saved.usesPrivateTap == true ? nil : available.first { $0.uid == saved.aggregateUID }?.id
+    // A public Multi-Output Device can survive an interrupted session.
+    let aggregateID = saved.usesPrivateTap == true ? nil :
+        available.first { $0.uid == saved.aggregateUID }?.id ?? createdAggregateID
     let loopback = available.first { $0.uid == saved.loopbackUID }
     var errors: [String] = []
 
@@ -192,6 +193,28 @@ private func restoreRoute(_ saved: SavedRoute) throws {
     try FileManager.default.removeItem(at: savedFile)
 }
 
+private func createMultiOutputDevice(_ saved: SavedRoute, output: Device, loopback: Device,
+                                     aggregateID: inout AudioObjectID) throws {
+    let destinations: [[String: Any]] = [
+        [kAudioSubDeviceUIDKey: output.uid, kAudioSubDeviceDriftCompensationKey: 0],
+        [kAudioSubDeviceUIDKey: loopback.uid, kAudioSubDeviceDriftCompensationKey: 1]
+    ]
+    let description: [String: Any] = [
+        kAudioAggregateDeviceNameKey: "Shazam Playback Bridge",
+        kAudioAggregateDeviceUIDKey: saved.aggregateUID,
+        kAudioAggregateDeviceMainSubDeviceKey: output.uid,
+        kAudioAggregateDeviceIsPrivateKey: false,
+        kAudioAggregateDeviceIsStackedKey: true,
+        kAudioAggregateDeviceSubDeviceListKey: destinations
+    ]
+    try check(AudioHardwareCreateAggregateDevice(description as CFDictionary, &aggregateID),
+              "Create the temporary Multi-Output Device")
+    try waitFor("The listening output and BlackHole did not become ready together.") {
+        let active = try? objectIDs(aggregateID, kAudioAggregateDevicePropertyActiveSubDeviceList)
+        return active?.contains(output.id) == true && active?.contains(loopback.id) == true
+    }
+}
+
 private struct ListeningOutput {
     let device: Device
     private let dataSource: UInt32?
@@ -205,8 +228,8 @@ private struct ListeningOutput {
         connectedJacks = elements.filter { Self.jackIsConnected(on: device.id, element: $0) }
     }
 
-    var isCurrent: Bool {
-        guard (try? defaultDevice(outputSelector)) == device.id,
+    func isCurrent(defaultOutput: AudioObjectID) -> Bool {
+        guard (try? defaultDevice(outputSelector)) == defaultOutput,
               (try? audioString(device.id, kAudioDevicePropertyDeviceUID)) == device.uid,
               (try? audioString(device.id, kAudioObjectPropertyName)) == device.name else { return false }
         if let dataSource, Self.source(for: device.id) != dataSource { return false }
@@ -229,6 +252,7 @@ final class AudioBridge: @unchecked Sendable {
     private var routeLock: Int32?
     private var tap: PlaybackTap?
     private var outputMonitor: DispatchSourceTimer?
+    private var activeRouteUID: String?
 
     var hasSavedRoute: Bool {
         FileManager.default.fileExists(atPath: savedFile.path)
@@ -254,12 +278,21 @@ final class AudioBridge: @unchecked Sendable {
         }
 
         let listening = ListeningOutput(output)
-        let playbackTap = try PlaybackTap(output: output)
+        let playbackTap: PlaybackTap?
+        let playbackRate: Float64
+        if #available(macOS 14.2, *) {
+            let newTap = try PlaybackTap(output: output)
+            playbackRate = try newTap.sampleRate()
+            playbackTap = newTap
+        } else {
+            playbackTap = nil
+            playbackRate = try scalar(output.id, rateSelector, initial: Float64(0))
+        }
         let saved = SavedRoute(
             inputUID: input.uid, outputUID: output.uid, loopbackUID: loopback.uid,
             aggregateUID: "local.shazam-playback.\(UUID().uuidString)",
             originalLoopbackRate: try scalar(loopback.id, rateSelector, initial: Float64(0)),
-            playbackRate: try playbackTap.sampleRate(), usesPrivateTap: true
+            playbackRate: playbackRate, usesPrivateTap: playbackTap != nil
         )
         guard saved.originalLoopbackRate > 0, saved.playbackRate > 0 else {
             throw BridgeError(message: "Core Audio could not determine the current sample rates.")
@@ -268,6 +301,7 @@ final class AudioBridge: @unchecked Sendable {
         // Write the recovery state before any changes to the system devices.
         try JSONEncoder().encode(saved).write(to: savedFile, options: .atomic)
         tap = playbackTap
+        var multiOutputID = AudioObjectID(kAudioObjectUnknown)
         do {
             if abs(saved.originalLoopbackRate - saved.playbackRate) >= 0.1 {
                 try setScalar(loopback.id, rateSelector, to: saved.playbackRate)
@@ -275,30 +309,41 @@ final class AudioBridge: @unchecked Sendable {
                     try abs(scalar(loopback.id, rateSelector, initial: Float64(0)) - saved.playbackRate) < 0.1
                 }
             }
-            try playbackTap.start(loopback: loopback, aggregateUID: saved.aggregateUID)
-            guard listening.isCurrent, try defaultDevice(inputSelector) == inputID else {
+            if #available(macOS 14.2, *), let playbackTap {
+                try playbackTap.start(loopback: loopback, aggregateUID: saved.aggregateUID)
+            } else {
+                try createMultiOutputDevice(saved, output: output, loopback: loopback, aggregateID: &multiOutputID)
+            }
+            guard listening.isCurrent(defaultOutput: outputID), try defaultDevice(inputSelector) == inputID else {
                 throw BridgeError(message: "An audio device changed while the bridge was starting. Try routing playback again.")
+            }
+            if multiOutputID != kAudioObjectUnknown {
+                try selectDefault(Device(multiOutputID), selector: outputSelector)
             }
             try selectDefault(loopback, selector: inputSelector)
         } catch {
             let setupError = error
-            stopTap()
+            stopPlayback()
             do {
-                try restoreRoute(saved)
+                let createdID = multiOutputID == kAudioObjectUnknown ? nil : multiOutputID
+                try restoreRoute(saved, createdAggregateID: createdID)
             } catch {
                 throw BridgeError(message: "\(setupError.localizedDescription)\n\n\(error.localizedDescription)")
             }
             throw setupError
         }
 
+        let routeUID = saved.aggregateUID
+        let selectedOutput = multiOutputID == kAudioObjectUnknown ? outputID : multiOutputID
         let monitor = DispatchSource.makeTimerSource(queue: queue)
         monitor.schedule(deadline: .now() + .milliseconds(350), repeating: .milliseconds(350), leeway: .milliseconds(80))
-        monitor.setEventHandler { [weak self, weak playbackTap] in
-            guard let self, let playbackTap, self.tap === playbackTap else { return }
-            if !listening.isCurrent || (try? defaultDevice(inputSelector)) != loopback.id {
+        monitor.setEventHandler { [weak self] in
+            guard let self, self.activeRouteUID == routeUID else { return }
+            if !listening.isCurrent(defaultOutput: selectedOutput) || (try? defaultDevice(inputSelector)) != loopback.id {
                 onStop(Result { try self.disable() })
             }
         }
+        activeRouteUID = routeUID
         outputMonitor = monitor
         monitor.resume()
         return output.name
@@ -312,11 +357,12 @@ final class AudioBridge: @unchecked Sendable {
             return
         }
         defer { unlock() }
-        stopTap()
+        stopPlayback()
         try restoreSavedRoute()
     }
 
-    private func stopTap() {
+    private func stopPlayback() {
+        activeRouteUID = nil
         outputMonitor?.cancel()
         outputMonitor = nil
         tap?.stop()

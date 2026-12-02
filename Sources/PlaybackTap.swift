@@ -8,6 +8,7 @@ final class PlaybackTap {
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var ioProc: AudioDeviceIOProcID?
 
+    @available(macOS 14.2, *)
     init(output: Device) throws {
         var pid = getpid()
         var processID = AudioObjectID(kAudioObjectUnknown)
@@ -31,14 +32,17 @@ final class PlaybackTap {
 
     deinit { stop() }
 
+    @available(macOS 14.2, *)
     func sampleRate() throws -> Float64 {
         try format().mSampleRate
     }
 
+    @available(macOS 14.2, *)
     private func format() throws -> AudioStreamBasicDescription {
         try scalar(tapID, kAudioTapPropertyFormat, initial: AudioStreamBasicDescription())
     }
 
+    @available(macOS 14.2, *)
     func start(loopback: Device, aggregateUID: String) throws {
         let tapFormat = try format()
         guard isFloatPCM(tapFormat), (1...2).contains(tapFormat.mChannelsPerFrame) else {
@@ -99,7 +103,7 @@ final class PlaybackTap {
             AudioHardwareDestroyAggregateDevice(aggregateID)
             aggregateID = kAudioObjectUnknown
         }
-        if tapID != kAudioObjectUnknown {
+        if #available(macOS 14.2, *), tapID != kAudioObjectUnknown {
             AudioHardwareDestroyProcessTap(tapID)
             tapID = kAudioObjectUnknown
         }

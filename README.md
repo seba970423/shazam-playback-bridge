@@ -1,21 +1,23 @@
 # Shazam Playback Bridge
 
-Identify music playing through headphones with the Mac App Store Shazam app. The bridge copies playback from your selected output to BlackHole 2ch using a Core Audio tap. Shazam receives BlackHole as its input and saves matches in its own history.
+Identify music playing through headphones with the Mac App Store Shazam app. The bridge routes your playback to BlackHole 2ch so Shazam can recognize it and save matches in its history.
 
 ## Requirements
 
-- macOS 15 Sequoia or later on Intel or Apple Silicon
+- macOS 14 Sonoma or later on Intel or Apple Silicon
 - [BlackHole 2ch](https://existential.audio/blackhole/)
 - [Shazam for Mac](https://apps.apple.com/app/id897118787)
 
 ## Use
 
 1. Select your headphones or speakers in Sound settings and open Shazam Playback Bridge.
-2. Click the waveform icon in the menu bar. Allow system audio access when macOS prompts. A filled waveform shows that the bridge is active.
+2. Click the waveform icon in the menu bar. Allow system audio access if macOS prompts. A filled waveform shows that the bridge is active.
 3. Play the song and click **Click to Shazam** in Shazam's blue menu.
-4. Click the waveform again to restore your previous input. Right-click it for **Open Shazam** and **Quit Bridge**.
+4. Click the waveform again to restore your audio devices. Right-click it for **Open Shazam** and **Quit Bridge**.
 
-While routing is active, adjust your headphones or speakers with the usual macOS Sound slider or volume keys. The bridge stops capturing and restores your previous input when your headphones disconnect or you switch outputs. macOS selects the listening output after a disconnect.
+On macOS 14.2 and later, the bridge uses a Core Audio tap. Your headphones or speakers remain selected, so the usual Sound slider and volume keys work while routing is active. On macOS 14.0 and 14.1, the bridge uses a temporary Multi-Output Device. Set your listening volume before activating it.
+
+When your headphones disconnect or you switch outputs, the bridge stops routing and restores your previous input. If the headphones disconnect, macOS can pick another listening output.
 
 The bridge saves your input device before switching to BlackHole. It restores audio on quit and recovers interrupted sessions when reopened. Stop the original Swift script before launching the app if you still have it running.
 

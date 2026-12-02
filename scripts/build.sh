@@ -35,13 +35,14 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$project_dir/Resources/Info.plist" "$app/Contents/Info.plist"
 cp "$project_dir/LICENSE" "$app/Contents/Resources/LICENSE"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
+minimum_macos="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app/Contents/Info.plist")"
 
 sdk="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
 binaries=()
 for architecture in "${architectures[@]}"; do
     binary="$stage/bridge-$architecture"
     printf 'Building %s\n' "$architecture"
-    /usr/bin/xcrun swiftc -sdk "$sdk" -target "$architecture-apple-macos15.0" \
+    /usr/bin/xcrun swiftc -sdk "$sdk" -target "$architecture-apple-macos$minimum_macos" \
         -module-name ShazamPlaybackBridge -swift-version 5 -O \
         "$project_dir"/Sources/*.swift \
         -o "$binary"
