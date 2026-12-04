@@ -42,14 +42,10 @@ binaries=()
 for architecture in "${architectures[@]}"; do
     binary="$stage/bridge-$architecture"
     target="$architecture-apple-macos$minimum_macos"
-    tap_object="$stage/tap-$architecture.o"
     printf 'Building %s\n' "$architecture"
-    /usr/bin/xcrun clang -isysroot "$sdk" -target "$target" -fobjc-arc -O2 \
-        -c "$project_dir/Sources/CoreAudioTap.m" -o "$tap_object"
     /usr/bin/xcrun swiftc -sdk "$sdk" -target "$target" \
         -module-name ShazamPlaybackBridge -swift-version 5 -O \
-        -import-objc-header "$project_dir/Sources/CoreAudioTap.h" \
-        "$project_dir"/Sources/*.swift "$tap_object" \
+        "$project_dir/Sources/AudioBridge.swift" "$project_dir/Sources/main.swift" \
         -o "$binary"
     binaries+=("$binary")
 done

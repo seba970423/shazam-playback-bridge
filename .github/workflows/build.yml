@@ -19,35 +19,19 @@ jobs:
           persist-credentials: false
       - name: Build universal app
         run: ./scripts/build.sh --universal
-      - name: Verify the audio forwarding callback
-        run: |
-          test_dir="$(mktemp -d)"
-          trap 'rm -rf "$test_dir"' EXIT
-          target="$(uname -m)-apple-macos14.0"
-          xcrun -sdk macosx clang -target "$target" -fobjc-arc \
-            -c Sources/CoreAudioTap.m -o "$test_dir/CoreAudioTap.o"
-          xcrun swiftc -target "$target" -swift-version 5 -parse-as-library \
-            -import-objc-header Sources/CoreAudioTap.h "$test_dir/CoreAudioTap.o" \
-            Sources/AudioBridge.swift Sources/PlaybackTap.swift Tests/PlaybackFramesTests.swift \
-            -o "$test_dir/PlaybackFramesTests"
-          "$test_dir/PlaybackFramesTests"
       - name: Verify the bundle
         run: |
           app='dist/Shazam Playback Bridge.app'
           bridge="$app/Contents/MacOS/ShazamPlaybackBridge"
           xcrun lipo "$bridge" -verify_arch x86_64 arm64
           minimum="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app/Contents/Info.plist")"
-          test "$minimum" = '14.0'
+          test "$minimum" = '13.0'
           for arch in x86_64 arm64; do
             xcrun vtool -arch "$arch" -show-build "$bridge" |
               awk -v minimum="$minimum" '$1 == "minos" && $2 == minimum { found = 1 } END { exit !found }'
-            xcrun nm -arch "$arch" -m -u "$bridge" | awk '
-              /CATapDescription/ { print; failure = 1 }
-              /_AudioHardware(Create|Destroy)ProcessTap/ {
-                if ($0 !~ /weak external/) { print; failure = 1 }
-                taps++
-              }
-              END { exit (failure || taps != 2) }
+            xcrun nm -arch "$arch" -u "$bridge" | awk '
+              /CATapDescription|_AudioHardware(Create|Destroy)ProcessTap/ { print; failure = 1 }
+              END { exit failure }
             '
           done
           expected="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"

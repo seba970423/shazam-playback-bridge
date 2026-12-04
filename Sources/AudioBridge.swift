@@ -1,7 +1,6 @@
 import CoreAudio
 import CoreFoundation
 import Darwin
-import Dispatch
 import Foundation
 
 struct BridgeError: LocalizedError {
@@ -25,17 +24,14 @@ let outputSelector = kAudioHardwarePropertyDefaultOutputDevice
 let rateSelector = kAudioDevicePropertyNominalSampleRate
 
 func address(_ selector: AudioObjectPropertySelector,
-             scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
-             element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain)
+             scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal)
     -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
+    AudioObjectPropertyAddress(mSelector: selector, mScope: scope,
+                               mElement: kAudioObjectPropertyElementMain)
 }
 
-func scalar<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
-               scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
-               element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain,
-               initial: T) throws -> T {
-    var property = address(selector, scope: scope, element: element)
+func scalar<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, initial: T) throws -> T {
+    var property = address(selector)
     var value = initial
     var size = UInt32(MemoryLayout<T>.size)
     let status = withUnsafeMutableBytes(of: &value) { bytes in
@@ -54,9 +50,8 @@ func setScalar<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelect
     try check(status, "Set audio property \(selector)")
 }
 
-func objectIDs(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
-               scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) throws -> [AudioObjectID] {
-    var property = address(selector, scope: scope)
+func objectIDs(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) throws -> [AudioObjectID] {
+    var property = address(selector)
     var size: UInt32 = 0
     try check(AudioObjectGetPropertyDataSize(object, &property, 0, nil, &size), "Read audio object list size")
     let count = Int(size) / MemoryLayout<AudioObjectID>.stride
@@ -120,7 +115,7 @@ private let routeDirectory = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Shazam Playback Bridge", isDirectory: true)
 private let savedFile = routeDirectory.appendingPathComponent("previous-devices.json")
 
-private struct SavedRoute: Codable {
+struct SavedRoute: Codable {
     let inputUID: String
     let outputUID: String
     let loopbackUID: String
@@ -130,11 +125,11 @@ private struct SavedRoute: Codable {
     let usesPrivateTap: Bool?
 }
 
-private func restoreRoute(_ saved: SavedRoute, createdAggregateID: AudioObjectID? = nil) throws {
+private func restoreRoute(_ saved: SavedRoute, createdID: AudioObjectID? = nil) throws {
     let available = try devices()
-    // A public Multi-Output Device can survive an interrupted session.
+    // Versions 0.2.x can leave recovery state for a private audio tap.
     let aggregateID = saved.usesPrivateTap == true ? nil :
-        available.first { $0.uid == saved.aggregateUID }?.id ?? createdAggregateID
+        available.first { $0.uid == saved.aggregateUID }?.id ?? createdID
     let loopback = available.first { $0.uid == saved.loopbackUID }
     var errors: [String] = []
 
@@ -193,8 +188,14 @@ private func restoreRoute(_ saved: SavedRoute, createdAggregateID: AudioObjectID
     try FileManager.default.removeItem(at: savedFile)
 }
 
-private func createMultiOutputDevice(_ saved: SavedRoute, output: Device, loopback: Device,
-                                     aggregateID: inout AudioObjectID) throws {
+func configure(_ saved: SavedRoute, output: Device, loopback: Device, aggregateID: inout AudioObjectID) throws {
+    if abs(saved.originalLoopbackRate - saved.playbackRate) >= 0.1 {
+        try setScalar(loopback.id, rateSelector, to: saved.playbackRate)
+        try waitFor("BlackHole did not switch to \(saved.playbackRate) Hz.") {
+            try abs(scalar(loopback.id, rateSelector, initial: Float64(0)) - saved.playbackRate) < 0.1
+        }
+    }
+
     let destinations: [[String: Any]] = [
         [kAudioSubDeviceUIDKey: output.uid, kAudioSubDeviceDriftCompensationKey: 0],
         [kAudioSubDeviceUIDKey: loopback.uid, kAudioSubDeviceDriftCompensationKey: 1]
@@ -203,62 +204,30 @@ private func createMultiOutputDevice(_ saved: SavedRoute, output: Device, loopba
         kAudioAggregateDeviceNameKey: "Shazam Playback Bridge",
         kAudioAggregateDeviceUIDKey: saved.aggregateUID,
         kAudioAggregateDeviceMainSubDeviceKey: output.uid,
-        kAudioAggregateDeviceIsPrivateKey: false,
-        kAudioAggregateDeviceIsStackedKey: true,
+        kAudioAggregateDeviceIsPrivateKey: 0,
+        kAudioAggregateDeviceIsStackedKey: 1,
         kAudioAggregateDeviceSubDeviceListKey: destinations
     ]
     try check(AudioHardwareCreateAggregateDevice(description as CFDictionary, &aggregateID),
               "Create the temporary Multi-Output Device")
-    try waitFor("The listening output and BlackHole did not become ready together.") {
+    try waitFor("The headphone output and BlackHole did not become ready together.") {
         let active = try? objectIDs(aggregateID, kAudioAggregateDevicePropertyActiveSubDeviceList)
         return active?.contains(output.id) == true && active?.contains(loopback.id) == true
     }
-}
-
-private struct ListeningOutput {
-    let device: Device
-    private let dataSource: UInt32?
-    private let connectedJacks: [AudioObjectPropertyElement]
-
-    init(_ device: Device) {
-        self.device = device
-        dataSource = Self.source(for: device.id)
-        // Built-in speakers and a wired headset can share an AudioDeviceID.
-        let elements: [AudioObjectPropertyElement] = [kAudioObjectPropertyElementMain, 1, 2]
-        connectedJacks = elements.filter { Self.jackIsConnected(on: device.id, element: $0) }
-    }
-
-    func isCurrent(defaultOutput: AudioObjectID) -> Bool {
-        guard (try? defaultDevice(outputSelector)) == defaultOutput,
-              (try? audioString(device.id, kAudioDevicePropertyDeviceUID)) == device.uid,
-              (try? audioString(device.id, kAudioObjectPropertyName)) == device.name else { return false }
-        if let dataSource, Self.source(for: device.id) != dataSource { return false }
-        return connectedJacks.allSatisfy { Self.jackIsConnected(on: device.id, element: $0) }
-    }
-
-    private static func source(for id: AudioObjectID) -> UInt32? {
-        try? scalar(id, kAudioDevicePropertyDataSource, scope: kAudioDevicePropertyScopeOutput, initial: UInt32(0))
-    }
-
-    private static func jackIsConnected(on id: AudioObjectID, element: AudioObjectPropertyElement) -> Bool {
-        (try? scalar(id, kAudioDevicePropertyJackIsConnected, scope: kAudioDevicePropertyScopeOutput,
-                     element: element, initial: UInt32(0))) == 1
-    }
+    try selectDefault(Device(aggregateID), selector: outputSelector)
+    try selectDefault(loopback, selector: inputSelector)
 }
 
 // The app accesses mutable routing state only on its serial audio queue.
 // The file lock coordinates with the original command-line bridge.
 final class AudioBridge: @unchecked Sendable {
     private var routeLock: Int32?
-    private var tap: PlaybackTap?
-    private var outputMonitor: DispatchSourceTimer?
-    private var activeRouteUID: String?
 
     var hasSavedRoute: Bool {
         FileManager.default.fileExists(atPath: savedFile.path)
     }
 
-    func enable(on queue: DispatchQueue, onStop: @escaping @Sendable (Result<Void, Error>) -> Void) throws -> String {
+    func enable() throws -> String {
         try lock()
         defer { if !hasSavedRoute { unlock() } }
         try restoreSavedRoute()
@@ -273,26 +242,16 @@ final class AudioBridge: @unchecked Sendable {
         let outputID = try defaultDevice(outputSelector)
         guard let input = available.first(where: { $0.id == inputID }),
               let output = available.first(where: { $0.id == outputID }),
-              output.id != loopback.id, hasStreams(output, scope: kAudioDevicePropertyScopeOutput) else {
+              output.id != loopback.id else {
             throw BridgeError(message: "Select your headphones or speakers in System Settings → Sound, then try again.")
         }
 
-        let listening = ListeningOutput(output)
-        let playbackTap: PlaybackTap?
-        let playbackRate: Float64
-        if #available(macOS 14.2, *) {
-            let newTap = try PlaybackTap(output: output)
-            playbackRate = try newTap.sampleRate()
-            playbackTap = newTap
-        } else {
-            playbackTap = nil
-            playbackRate = try scalar(output.id, rateSelector, initial: Float64(0))
-        }
         let saved = SavedRoute(
             inputUID: input.uid, outputUID: output.uid, loopbackUID: loopback.uid,
             aggregateUID: "local.shazam-playback.\(UUID().uuidString)",
             originalLoopbackRate: try scalar(loopback.id, rateSelector, initial: Float64(0)),
-            playbackRate: playbackRate, usesPrivateTap: playbackTap != nil
+            playbackRate: try scalar(output.id, rateSelector, initial: Float64(0)),
+            usesPrivateTap: nil
         )
         guard saved.originalLoopbackRate > 0, saved.playbackRate > 0 else {
             throw BridgeError(message: "Core Audio could not determine the current sample rates.")
@@ -300,52 +259,18 @@ final class AudioBridge: @unchecked Sendable {
 
         // Write the recovery state before any changes to the system devices.
         try JSONEncoder().encode(saved).write(to: savedFile, options: .atomic)
-        tap = playbackTap
-        var multiOutputID = AudioObjectID(kAudioObjectUnknown)
+        var aggregateID = AudioObjectID(0)
         do {
-            if abs(saved.originalLoopbackRate - saved.playbackRate) >= 0.1 {
-                try setScalar(loopback.id, rateSelector, to: saved.playbackRate)
-                try waitFor("BlackHole did not switch to \(saved.playbackRate) Hz.") {
-                    try abs(scalar(loopback.id, rateSelector, initial: Float64(0)) - saved.playbackRate) < 0.1
-                }
-            }
-            if #available(macOS 14.2, *), let playbackTap {
-                try playbackTap.start(loopback: loopback, aggregateUID: saved.aggregateUID)
-            } else {
-                try createMultiOutputDevice(saved, output: output, loopback: loopback, aggregateID: &multiOutputID)
-            }
-            guard listening.isCurrent(defaultOutput: outputID), try defaultDevice(inputSelector) == inputID else {
-                throw BridgeError(message: "An audio device changed while the bridge was starting. Try routing playback again.")
-            }
-            if multiOutputID != kAudioObjectUnknown {
-                try selectDefault(Device(multiOutputID), selector: outputSelector)
-            }
-            try selectDefault(loopback, selector: inputSelector)
+            try configure(saved, output: output, loopback: loopback, aggregateID: &aggregateID)
         } catch {
             let setupError = error
-            stopPlayback()
             do {
-                let createdID = multiOutputID == kAudioObjectUnknown ? nil : multiOutputID
-                try restoreRoute(saved, createdAggregateID: createdID)
+                try restoreRoute(saved, createdID: aggregateID == 0 ? nil : aggregateID)
             } catch {
                 throw BridgeError(message: "\(setupError.localizedDescription)\n\n\(error.localizedDescription)")
             }
             throw setupError
         }
-
-        let routeUID = saved.aggregateUID
-        let selectedOutput = multiOutputID == kAudioObjectUnknown ? outputID : multiOutputID
-        let monitor = DispatchSource.makeTimerSource(queue: queue)
-        monitor.schedule(deadline: .now() + .milliseconds(350), repeating: .milliseconds(350), leeway: .milliseconds(80))
-        monitor.setEventHandler { [weak self] in
-            guard let self, self.activeRouteUID == routeUID else { return }
-            if !listening.isCurrent(defaultOutput: selectedOutput) || (try? defaultDevice(inputSelector)) != loopback.id {
-                onStop(Result { try self.disable() })
-            }
-        }
-        activeRouteUID = routeUID
-        outputMonitor = monitor
-        monitor.resume()
         return output.name
     }
 
@@ -357,16 +282,7 @@ final class AudioBridge: @unchecked Sendable {
             return
         }
         defer { unlock() }
-        stopPlayback()
         try restoreSavedRoute()
-    }
-
-    private func stopPlayback() {
-        activeRouteUID = nil
-        outputMonitor?.cancel()
-        outputMonitor = nil
-        tap?.stop()
-        tap = nil
     }
 
     private func lock() throws {
